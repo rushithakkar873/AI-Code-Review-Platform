@@ -283,8 +283,45 @@ def calculate_score(issues: List[Dict[str, Any]], ai_suggestions: List[Dict[str,
     return max(0, min(100, base_score))
 
 async def fetch_github_files(repo_url: str, branch: str = "main") -> List[Dict[str, str]]:
-    """Fetch files from GitHub repository"""
+    """Fetch files from GitHub repository including subdirectories"""
     files = []
+    
+    def scan_directory(owner: str, repo: str, path: str = "", depth: int = 0):
+        """Recursively scan directories for code files"""
+        if depth > 3:  # Limit recursion depth
+            return
+            
+        try:
+            api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
+            response = requests.get(api_url)
+            
+            if response.status_code == 200:
+                contents = response.json()
+                
+                for item in contents:
+                    if len(files) >= 10:  # Limit total files
+                        return
+                        
+                    if item['type'] == 'file':
+                        # Check if it's a supported code file
+                        if any(item['name'].endswith(ext) for ext in ['.py', '.js', '.jsx', '.ts', '.tsx', '.java', '.cpp', '.c', '.cs', '.go', '.rb', '.php']):
+                            try:
+                                file_response = requests.get(item['download_url'])
+                                if file_response.status_code == 200:
+                                    files.append({
+                                        'name': item['path'],  # Use full path
+                                        'content': file_response.text,
+                                        'language': get_file_language(item['name'])
+                                    })
+                            except:
+                                continue
+                    elif item['type'] == 'dir':
+                        # Common code directories to prioritize
+                        priority_dirs = ['src', 'lib', 'app', 'components', 'utils', 'services', 'api', 'core']
+                        if item['name'] in priority_dirs or depth == 0:
+                            scan_directory(owner, repo, item['path'], depth + 1)
+        except:
+            pass  # Skip failed directory scans
     
     try:
         # Extract owner and repo from URL
@@ -293,26 +330,32 @@ async def fetch_github_files(repo_url: str, branch: str = "main") -> List[Dict[s
             if len(parts) >= 2:
                 owner, repo = parts[0], parts[1]
                 
-                # GitHub API to get repository contents
-                api_url = f"https://api.github.com/repos/{owner}/{repo}/contents"
-                response = requests.get(api_url)
+                # Start scanning from root
+                scan_directory(owner, repo)
                 
-                if response.status_code == 200:
-                    contents = response.json()
+                # If no files found in common directories, scan root
+                if not files:
+                    api_url = f"https://api.github.com/repos/{owner}/{repo}/contents"
+                    response = requests.get(api_url)
                     
-                    for item in contents:
-                        if item['type'] == 'file' and any(item['name'].endswith(ext) for ext in ['.py', '.js', '.jsx', '.ts', '.tsx']):
-                            # Fetch file content
-                            file_response = requests.get(item['download_url'])
-                            if file_response.status_code == 200:
-                                files.append({
-                                    'name': item['name'],
-                                    'content': file_response.text,
-                                    'language': get_file_language(item['name'])
-                                })
-                                
-                                if len(files) >= 10:  # Limit to 10 files for demo
-                                    break
+                    if response.status_code == 200:
+                        contents = response.json()
+                        
+                        for item in contents:
+                            if item['type'] == 'file' and any(item['name'].endswith(ext) for ext in ['.py', '.js', '.jsx', '.ts', '.tsx']):
+                                try:
+                                    file_response = requests.get(item['download_url'])
+                                    if file_response.status_code == 200:
+                                        files.append({
+                                            'name': item['name'],
+                                            'content': file_response.text,
+                                            'language': get_file_language(item['name'])
+                                        })
+                                        
+                                        if len(files) >= 10:
+                                            break
+                                except:
+                                    continue
                                     
     except Exception as e:
         logging.error(f"GitHub fetch failed: {e}")
